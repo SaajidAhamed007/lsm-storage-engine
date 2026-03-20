@@ -1,0 +1,29 @@
+# Build
+build/
+cmake-build-*/
+out/
+compile_commands.json
+
+# Runtime data
+data/wal/
+data/sstables/
+data/metadata/
+data/logs/
+*.sst
+*.wal
+*.log
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+*~
+
+# Dependencies (FetchContent may leave traces)
+_deps/
+
+# Test artifacts
+test_data/
+*.tmp

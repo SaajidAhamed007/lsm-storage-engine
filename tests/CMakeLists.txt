@@ -1,0 +1,13 @@
+add_executable(lsmdb_tests
+  smoke_test.cpp
+)
+
+target_link_libraries(lsmdb_tests
+  PRIVATE
+    lsmdb
+    Catch2::Catch2WithMain
+)
+
+include(CTest)
+include(Catch)
+catch_discover_tests(lsmdb_tests)
