@@ -1,4 +1,6 @@
 add_library(lsmdb
+  status.cpp
+  storage_engine.cpp
   utils/logger.cpp
   utils/version.cpp
 )
