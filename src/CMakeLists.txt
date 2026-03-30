@@ -2,6 +2,7 @@ add_library(lsmdb
   status.cpp
   storage_engine.cpp
   storage/wal/wal.cpp
+  storage/memtable/memtable.cpp
   utils/crc32.cpp
   utils/logger.cpp
   utils/version.cpp

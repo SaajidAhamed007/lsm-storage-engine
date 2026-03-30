@@ -2,6 +2,7 @@ add_executable(lsmdb_tests
   smoke_test.cpp
   status_engine_test.cpp
   wal_test.cpp
+  memtable_test.cpp
 )
 
 target_link_libraries(lsmdb_tests
