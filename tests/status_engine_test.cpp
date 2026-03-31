@@ -50,9 +50,8 @@ TEST_CASE("StorageEngine Open creates directory layout", "[engine]") {
   REQUIRE(std::filesystem::is_directory(root / "metadata"));
   REQUIRE(std::filesystem::is_directory(root / "logs"));
 
-  const auto put = db.Put("a", "b");
-  REQUIRE_FALSE(put.ok());
-  REQUIRE(put.code() == lsmdb::ErrorCode::kNotSupported);
+  REQUIRE(db.Put("a", "b").ok());
+  REQUIRE(db.Get("a").value() == "b");
   REQUIRE(db.Close().ok());
   REQUIRE_FALSE(db.IsOpen());
 

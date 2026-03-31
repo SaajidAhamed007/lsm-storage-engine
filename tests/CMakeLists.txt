@@ -3,6 +3,7 @@ add_executable(lsmdb_tests
   status_engine_test.cpp
   wal_test.cpp
   memtable_test.cpp
+  write_path_test.cpp
 )
 
 target_link_libraries(lsmdb_tests

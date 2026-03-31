@@ -7,6 +7,8 @@
 
 #include "lsmdb/options.h"
 #include "lsmdb/status.h"
+#include "lsmdb/storage/memtable/memtable.h"
+#include "lsmdb/storage/wal/wal.h"
 
 namespace lsmdb {
 
@@ -29,8 +31,8 @@ class StorageEngine {
   StorageEngine() = default;
   StorageEngine(const StorageEngine&) = delete;
   StorageEngine& operator=(const StorageEngine&) = delete;
-  StorageEngine(StorageEngine&&) noexcept = default;
-  StorageEngine& operator=(StorageEngine&&) noexcept = default;
+  StorageEngine(StorageEngine&&) noexcept;
+  StorageEngine& operator=(StorageEngine&&) noexcept;
   ~StorageEngine();
 
   [[nodiscard]] static StatusOr<StorageEngine> Open(const DBOptions& options);
@@ -46,14 +48,21 @@ class StorageEngine {
   [[nodiscard]] bool IsOpen() const { return open_; }
 
   [[nodiscard]] const DBOptions& options() const { return options_; }
+  [[nodiscard]] SequenceNumber LastSequence() const { return last_sequence_; }
 
  private:
   explicit StorageEngine(DBOptions options);
 
   [[nodiscard]] Status EnsureDirectoryLayout() const;
+  [[nodiscard]] Status RecoverFromWal();
+  [[nodiscard]] Status OpenWalWriter();
+  [[nodiscard]] std::filesystem::path WalPath() const;
 
   DBOptions options_;
   bool open_{false};
+  SequenceNumber last_sequence_{0};
+  std::unique_ptr<MemTable> memtable_;
+  std::unique_ptr<WalWriter> wal_;
 };
 
 }  // namespace lsmdb
