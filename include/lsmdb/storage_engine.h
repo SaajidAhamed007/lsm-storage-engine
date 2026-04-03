@@ -4,10 +4,12 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "lsmdb/options.h"
 #include "lsmdb/status.h"
 #include "lsmdb/storage/memtable/memtable.h"
+#include "lsmdb/storage/sstable/sstable_reader.h"
 #include "lsmdb/storage/wal/wal.h"
 
 namespace lsmdb {
@@ -41,6 +43,9 @@ class StorageEngine {
   [[nodiscard]] Status Delete(std::string_view key);
   [[nodiscard]] StatusOr<std::string> Get(std::string_view key) const;
 
+  // Flush the active MemTable into a new L0 SSTable.
+  [[nodiscard]] Status Flush();
+
   [[nodiscard]] std::unique_ptr<Iterator> NewIterator(
       std::string_view start = {}, std::string_view end = {}) const;
 
@@ -49,20 +54,26 @@ class StorageEngine {
 
   [[nodiscard]] const DBOptions& options() const { return options_; }
   [[nodiscard]] SequenceNumber LastSequence() const { return last_sequence_; }
+  [[nodiscard]] std::size_t SSTableCount() const { return tables_.size(); }
 
  private:
   explicit StorageEngine(DBOptions options);
 
   [[nodiscard]] Status EnsureDirectoryLayout() const;
   [[nodiscard]] Status RecoverFromWal();
+  [[nodiscard]] Status LoadSSTables();
   [[nodiscard]] Status OpenWalWriter();
   [[nodiscard]] std::filesystem::path WalPath() const;
+  [[nodiscard]] std::filesystem::path NextSSTablePath();
 
   DBOptions options_;
   bool open_{false};
   SequenceNumber last_sequence_{0};
+  uint64_t next_file_number_{1};
   std::unique_ptr<MemTable> memtable_;
   std::unique_ptr<WalWriter> wal_;
+  // Newest SSTable at the front.
+  std::vector<std::shared_ptr<SSTableReader>> tables_;
 };
 
 }  // namespace lsmdb

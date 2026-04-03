@@ -1,7 +1,9 @@
 #include "lsmdb/storage_engine.h"
 
+#include <algorithm>
 #include <utility>
 
+#include "lsmdb/storage/sstable/sstable_writer.h"
 #include "lsmdb/utils/logger.h"
 
 namespace lsmdb {
@@ -20,8 +22,7 @@ class EmptyIterator final : public Iterator {
 
 class MemTableIteratorAdapter final : public Iterator {
  public:
-  explicit MemTableIteratorAdapter(MemTable::Iterator it,
-                                   std::string start,
+  explicit MemTableIteratorAdapter(MemTable::Iterator it, std::string start,
                                    std::string end)
       : it_(it), start_(std::move(start)), end_(std::move(end)) {
     if (!start_.empty()) {
@@ -91,8 +92,6 @@ class MemTableIteratorAdapter final : public Iterator {
         }
         continue;
       }
-      // Skip older versions of the same key.
-      // Iterator already yields newest first; peek not needed — Next() skips.
       break;
     }
   }
@@ -106,15 +105,16 @@ class MemTableIteratorAdapter final : public Iterator {
 }  // namespace
 
 StorageEngine::StorageEngine(DBOptions options)
-    : options_(std::move(options)),
-      memtable_(std::make_unique<MemTable>()) {}
+    : options_(std::move(options)), memtable_(std::make_unique<MemTable>()) {}
 
 StorageEngine::StorageEngine(StorageEngine&& other) noexcept
     : options_(std::move(other.options_)),
       open_(other.open_),
       last_sequence_(other.last_sequence_),
+      next_file_number_(other.next_file_number_),
       memtable_(std::move(other.memtable_)),
-      wal_(std::move(other.wal_)) {
+      wal_(std::move(other.wal_)),
+      tables_(std::move(other.tables_)) {
   other.open_ = false;
 }
 
@@ -126,8 +126,10 @@ StorageEngine& StorageEngine::operator=(StorageEngine&& other) noexcept {
     options_ = std::move(other.options_);
     open_ = other.open_;
     last_sequence_ = other.last_sequence_;
+    next_file_number_ = other.next_file_number_;
     memtable_ = std::move(other.memtable_);
     wal_ = std::move(other.wal_);
+    tables_ = std::move(other.tables_);
     other.open_ = false;
   }
   return *this;
@@ -141,6 +143,11 @@ StorageEngine::~StorageEngine() {
 
 std::filesystem::path StorageEngine::WalPath() const {
   return options_.db_path / "wal" / "000001.wal";
+}
+
+std::filesystem::path StorageEngine::NextSSTablePath() {
+  const auto name = fmt::format("{:06}.sst", next_file_number_++);
+  return options_.db_path / "sstables" / "L0" / name;
 }
 
 Status StorageEngine::EnsureDirectoryLayout() const {
@@ -185,6 +192,46 @@ Status StorageEngine::RecoverFromWal() {
       });
 }
 
+Status StorageEngine::LoadSSTables() {
+  tables_.clear();
+  std::vector<std::filesystem::path> files;
+  std::error_code ec;
+  for (int level = 0; level <= options_.options.max_level; ++level) {
+    const auto dir =
+        options_.db_path / "sstables" / fmt::format("L{}", level);
+    if (!std::filesystem::exists(dir)) {
+      continue;
+    }
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+      if (ec) {
+        return Status::IOError(ec.message());
+      }
+      if (entry.path().extension() == ".sst") {
+        files.push_back(entry.path());
+      }
+    }
+  }
+  std::sort(files.begin(), files.end());
+  // Newest last in directory order by file number; store newest first.
+  for (auto it = files.rbegin(); it != files.rend(); ++it) {
+    auto opened = SSTableReader::Open(*it);
+    if (!opened.ok()) {
+      return opened.status();
+    }
+    const auto& name = it->stem().string();
+    try {
+      const uint64_t num = std::stoull(name);
+      if (num >= next_file_number_) {
+        next_file_number_ = num + 1;
+      }
+    } catch (...) {
+      // Keep going with non-numeric names.
+    }
+    tables_.push_back(std::move(opened.value()));
+  }
+  return Status::OK();
+}
+
 Status StorageEngine::OpenWalWriter() {
   auto writer =
       WalWriter::Open(WalPath().string(), options_.options.sync_writes);
@@ -202,18 +249,19 @@ StatusOr<StorageEngine> StorageEngine::Open(const DBOptions& options) {
 
   const bool exists = std::filesystem::exists(options.db_path);
   if (!exists && !options.create_if_missing) {
-    return Status::InvalidArgument(
-        fmt::format("database path does not exist: {}",
-                    options.db_path.string()));
+    return Status::InvalidArgument(fmt::format(
+        "database path does not exist: {}", options.db_path.string()));
   }
   if (exists && options.error_if_exists) {
-    return Status::InvalidArgument(
-        fmt::format("database path already exists: {}",
-                    options.db_path.string()));
+    return Status::InvalidArgument(fmt::format(
+        "database path already exists: {}", options.db_path.string()));
   }
 
   StorageEngine engine(options);
   if (Status s = engine.EnsureDirectoryLayout(); !s.ok()) {
+    return s;
+  }
+  if (Status s = engine.LoadSSTables(); !s.ok()) {
     return s;
   }
   if (Status s = engine.RecoverFromWal(); !s.ok()) {
@@ -224,8 +272,9 @@ StatusOr<StorageEngine> StorageEngine::Open(const DBOptions& options) {
   }
 
   engine.open_ = true;
-  LogInfo("opened database at {} (seq={})", options.db_path.string(),
-          engine.last_sequence_);
+  LogInfo("opened database at {} (seq={}, sstables={})",
+          options.db_path.string(), engine.last_sequence_,
+          engine.tables_.size());
   return engine;
 }
 
@@ -278,7 +327,61 @@ StatusOr<std::string> StorageEngine::Get(std::string_view key) const {
   if (!open_) {
     return Status::InvalidArgument("database is not open");
   }
-  return memtable_->GetValue(key);
+
+  if (auto mem = memtable_->Get(key); mem.has_value()) {
+    if (mem->IsTombstone()) {
+      return Status::NotFound("key deleted");
+    }
+    return mem->value;
+  }
+
+  for (const auto& table : tables_) {
+    auto found = table->Get(key);
+    if (!found.ok()) {
+      return found.status();
+    }
+    if (found.value().has_value()) {
+      if (found.value()->IsTombstone()) {
+        return Status::NotFound("key deleted");
+      }
+      return found.value()->value;
+    }
+  }
+  return Status::NotFound("key not found");
+}
+
+Status StorageEngine::Flush() {
+  if (!open_) {
+    return Status::InvalidArgument("database is not open");
+  }
+  if (memtable_->empty()) {
+    return Status::OK();
+  }
+
+  SSTableWriter writer(options_.options);
+  auto it = memtable_->NewIterator();
+  it.SeekToFirst();
+  while (it.Valid()) {
+    writer.Add(it.entry());
+    const std::string key(it.key());
+    it.Next();
+    while (it.Valid() && it.key() == key) {
+      it.Next();
+    }
+  }
+
+  const auto path = NextSSTablePath();
+  if (Status s = writer.Finish(path); !s.ok()) {
+    return s;
+  }
+  auto opened = SSTableReader::Open(path);
+  if (!opened.ok()) {
+    return opened.status();
+  }
+  tables_.insert(tables_.begin(), std::move(opened.value()));
+  memtable_ = std::make_unique<MemTable>();
+  LogInfo("flushed memtable to {}", path.string());
+  return Status::OK();
 }
 
 std::unique_ptr<Iterator> StorageEngine::NewIterator(

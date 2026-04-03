@@ -5,6 +5,7 @@ add_executable(lsmdb_tests
   memtable_test.cpp
   write_path_test.cpp
   sstable_writer_test.cpp
+  sstable_reader_test.cpp
 )
 
 target_link_libraries(lsmdb_tests
