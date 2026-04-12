@@ -5,6 +5,7 @@ add_library(lsmdb
   storage/memtable/memtable.cpp
   storage/sstable/sstable_writer.cpp
   storage/sstable/sstable_reader.cpp
+  storage/sstable/flush_manager.cpp
   utils/crc32.cpp
   utils/logger.cpp
   utils/version.cpp

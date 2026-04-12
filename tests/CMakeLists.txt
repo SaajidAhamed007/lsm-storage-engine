@@ -6,6 +6,7 @@ add_executable(lsmdb_tests
   write_path_test.cpp
   sstable_writer_test.cpp
   sstable_reader_test.cpp
+  flush_test.cpp
 )
 
 target_link_libraries(lsmdb_tests

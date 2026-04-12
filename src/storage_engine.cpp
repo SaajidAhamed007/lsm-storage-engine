@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <utility>
 
-#include "lsmdb/storage/sstable/sstable_writer.h"
 #include "lsmdb/utils/logger.h"
 
 namespace lsmdb {
@@ -105,7 +104,9 @@ class MemTableIteratorAdapter final : public Iterator {
 }  // namespace
 
 StorageEngine::StorageEngine(DBOptions options)
-    : options_(std::move(options)), memtable_(std::make_unique<MemTable>()) {}
+    : options_(std::move(options)),
+      memtable_(std::make_unique<MemTable>()),
+      flush_manager_(std::make_unique<FlushManager>(options_.options)) {}
 
 StorageEngine::StorageEngine(StorageEngine&& other) noexcept
     : options_(std::move(other.options_)),
@@ -113,7 +114,9 @@ StorageEngine::StorageEngine(StorageEngine&& other) noexcept
       last_sequence_(other.last_sequence_),
       next_file_number_(other.next_file_number_),
       memtable_(std::move(other.memtable_)),
+      immutable_(std::move(other.immutable_)),
       wal_(std::move(other.wal_)),
+      flush_manager_(std::move(other.flush_manager_)),
       tables_(std::move(other.tables_)) {
   other.open_ = false;
 }
@@ -128,7 +131,9 @@ StorageEngine& StorageEngine::operator=(StorageEngine&& other) noexcept {
     last_sequence_ = other.last_sequence_;
     next_file_number_ = other.next_file_number_;
     memtable_ = std::move(other.memtable_);
+    immutable_ = std::move(other.immutable_);
     wal_ = std::move(other.wal_);
+    flush_manager_ = std::move(other.flush_manager_);
     tables_ = std::move(other.tables_);
     other.open_ = false;
   }
@@ -212,7 +217,6 @@ Status StorageEngine::LoadSSTables() {
     }
   }
   std::sort(files.begin(), files.end());
-  // Newest last in directory order by file number; store newest first.
   for (auto it = files.rbegin(); it != files.rend(); ++it) {
     auto opened = SSTableReader::Open(*it);
     if (!opened.ok()) {
@@ -225,7 +229,6 @@ Status StorageEngine::LoadSSTables() {
         next_file_number_ = num + 1;
       }
     } catch (...) {
-      // Keep going with non-numeric names.
     }
     tables_.push_back(std::move(opened.value()));
   }
@@ -240,6 +243,22 @@ Status StorageEngine::OpenWalWriter() {
   }
   wal_ = std::make_unique<WalWriter>(std::move(writer.value()));
   return Status::OK();
+}
+
+Status StorageEngine::RotateWal() {
+  if (wal_) {
+    if (Status s = wal_->Close(); !s.ok()) {
+      return s;
+    }
+    wal_.reset();
+  }
+  std::error_code ec;
+  std::filesystem::remove(WalPath(), ec);
+  if (ec) {
+    return Status::IOError(
+        fmt::format("failed to remove wal: {}", ec.message()));
+  }
+  return OpenWalWriter();
 }
 
 StatusOr<StorageEngine> StorageEngine::Open(const DBOptions& options) {
@@ -278,6 +297,40 @@ StatusOr<StorageEngine> StorageEngine::Open(const DBOptions& options) {
   return engine;
 }
 
+Status StorageEngine::MaybeFlush() {
+  if (memtable_->ApproximateMemoryUsage() <
+      options_.options.write_buffer_size) {
+    return Status::OK();
+  }
+  if (immutable_ != nullptr) {
+    if (Status s = FlushImmutable(); !s.ok()) {
+      return s;
+    }
+  }
+  immutable_ = std::move(memtable_);
+  memtable_ = std::make_unique<MemTable>();
+  return FlushImmutable();
+}
+
+Status StorageEngine::FlushImmutable() {
+  if (immutable_ == nullptr || immutable_->empty()) {
+    immutable_.reset();
+    return Status::OK();
+  }
+  const auto path = NextSSTablePath();
+  auto flushed = flush_manager_->FlushToFile(*immutable_, path);
+  if (!flushed.ok()) {
+    return flushed.status();
+  }
+  tables_.insert(tables_.begin(), std::move(flushed.value()));
+  immutable_.reset();
+  if (Status s = RotateWal(); !s.ok()) {
+    return s;
+  }
+  LogInfo("flushed immutable memtable to {}", path.string());
+  return Status::OK();
+}
+
 Status StorageEngine::Put(std::string_view key, std::string_view value) {
   if (!open_) {
     return Status::InvalidArgument("database is not open");
@@ -298,7 +351,7 @@ Status StorageEngine::Put(std::string_view key, std::string_view value) {
   }
   memtable_->Put(key, value, seq);
   last_sequence_ = seq;
-  return Status::OK();
+  return MaybeFlush();
 }
 
 Status StorageEngine::Delete(std::string_view key) {
@@ -320,7 +373,18 @@ Status StorageEngine::Delete(std::string_view key) {
   }
   memtable_->Delete(key, seq);
   last_sequence_ = seq;
-  return Status::OK();
+  return MaybeFlush();
+}
+
+std::optional<Entry> StorageEngine::GetFromMemTables(
+    std::string_view key) const {
+  if (auto mem = memtable_->Get(key); mem.has_value()) {
+    return mem;
+  }
+  if (immutable_ != nullptr) {
+    return immutable_->Get(key);
+  }
+  return std::nullopt;
 }
 
 StatusOr<std::string> StorageEngine::Get(std::string_view key) const {
@@ -328,7 +392,7 @@ StatusOr<std::string> StorageEngine::Get(std::string_view key) const {
     return Status::InvalidArgument("database is not open");
   }
 
-  if (auto mem = memtable_->Get(key); mem.has_value()) {
+  if (auto mem = GetFromMemTables(key); mem.has_value()) {
     if (mem->IsTombstone()) {
       return Status::NotFound("key deleted");
     }
@@ -354,34 +418,17 @@ Status StorageEngine::Flush() {
   if (!open_) {
     return Status::InvalidArgument("database is not open");
   }
+  if (immutable_ != nullptr) {
+    if (Status s = FlushImmutable(); !s.ok()) {
+      return s;
+    }
+  }
   if (memtable_->empty()) {
     return Status::OK();
   }
-
-  SSTableWriter writer(options_.options);
-  auto it = memtable_->NewIterator();
-  it.SeekToFirst();
-  while (it.Valid()) {
-    writer.Add(it.entry());
-    const std::string key(it.key());
-    it.Next();
-    while (it.Valid() && it.key() == key) {
-      it.Next();
-    }
-  }
-
-  const auto path = NextSSTablePath();
-  if (Status s = writer.Finish(path); !s.ok()) {
-    return s;
-  }
-  auto opened = SSTableReader::Open(path);
-  if (!opened.ok()) {
-    return opened.status();
-  }
-  tables_.insert(tables_.begin(), std::move(opened.value()));
+  immutable_ = std::move(memtable_);
   memtable_ = std::make_unique<MemTable>();
-  LogInfo("flushed memtable to {}", path.string());
-  return Status::OK();
+  return FlushImmutable();
 }
 
 std::unique_ptr<Iterator> StorageEngine::NewIterator(
