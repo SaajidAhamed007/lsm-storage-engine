@@ -9,6 +9,7 @@
 
 #include <fmt/format.h>
 
+#include "lsmdb/storage/bloom/bloom_filter.h"
 #include "lsmdb/utils/coding.h"
 #include "lsmdb/utils/crc32.h"
 
@@ -106,9 +107,17 @@ Status SSTableWriter::Finish(const std::filesystem::path& path) {
   const uint32_t index_size =
       static_cast<uint32_t>(file.size() - index_offset);
 
-  // Bloom placeholder (empty until bloom commit).
   const uint64_t bloom_offset = file.size();
-  const uint32_t bloom_size = 0;
+  uint32_t bloom_size = 0;
+  if (options_.bloom_bits_per_key > 0 && !entries_.empty()) {
+    BloomFilter bloom(entries_.size(), options_.bloom_bits_per_key);
+    for (const auto& e : entries_) {
+      bloom.Insert(e.key);
+    }
+    const std::string bloom_bytes = bloom.Serialize();
+    file.append(bloom_bytes);
+    bloom_size = static_cast<uint32_t>(bloom_bytes.size());
+  }
 
   std::string footer;
   footer.append(kSstMagic, 4);

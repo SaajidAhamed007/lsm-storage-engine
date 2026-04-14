@@ -6,6 +6,7 @@ add_library(lsmdb
   storage/sstable/sstable_writer.cpp
   storage/sstable/sstable_reader.cpp
   storage/sstable/flush_manager.cpp
+  storage/bloom/bloom_filter.cpp
   utils/crc32.cpp
   utils/logger.cpp
   utils/version.cpp

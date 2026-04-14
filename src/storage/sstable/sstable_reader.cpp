@@ -55,6 +55,14 @@ Status SSTableReader::Load() {
   if (Status s = ParseFooter(); !s.ok()) {
     return s;
   }
+  if (footer_.bloom_size > 0) {
+    if (footer_.bloom_offset + footer_.bloom_size >
+        data_.size() - kSstFooterSize) {
+      return Status::Corruption("sstable bloom out of range");
+    }
+    bloom_ = BloomFilter::Deserialize(std::string_view(
+        data_.data() + footer_.bloom_offset, footer_.bloom_size));
+  }
   return ParseIndex();
 }
 
@@ -135,6 +143,14 @@ Status SSTableReader::DecodeEntryAt(std::size_t offset, Entry* out,
 }
 
 StatusOr<std::optional<Entry>> SSTableReader::Get(std::string_view key) const {
+  if (!bloom_.empty()) {
+    ++bloom_checks_;
+    if (!bloom_.MayContain(key)) {
+      ++bloom_rejections_;
+      return std::optional<Entry>(std::nullopt);
+    }
+  }
+
   std::size_t start = 0;
   if (!index_.empty()) {
     auto it = std::upper_bound(

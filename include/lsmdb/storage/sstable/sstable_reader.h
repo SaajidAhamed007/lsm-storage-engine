@@ -10,6 +10,7 @@
 
 #include "lsmdb/entry.h"
 #include "lsmdb/status.h"
+#include "lsmdb/storage/bloom/bloom_filter.h"
 #include "lsmdb/storage/sstable/sstable_writer.h"
 
 namespace lsmdb {
@@ -29,6 +30,8 @@ class SSTableReader {
   [[nodiscard]] const std::vector<SstIndexEntry>& index() const {
     return index_;
   }
+  [[nodiscard]] uint64_t bloom_rejections() const { return bloom_rejections_; }
+  [[nodiscard]] uint64_t bloom_checks() const { return bloom_checks_; }
 
   class Iterator {
    public:
@@ -68,6 +71,9 @@ class SSTableReader {
   std::string data_;
   SstFooter footer_;
   std::vector<SstIndexEntry> index_;
+  BloomFilter bloom_;
+  mutable uint64_t bloom_checks_{0};
+  mutable uint64_t bloom_rejections_{0};
 };
 
 }  // namespace lsmdb
