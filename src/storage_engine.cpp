@@ -106,7 +106,10 @@ class MemTableIteratorAdapter final : public Iterator {
 StorageEngine::StorageEngine(DBOptions options)
     : options_(std::move(options)),
       memtable_(std::make_unique<MemTable>()),
-      flush_manager_(std::make_unique<FlushManager>(options_.options)) {}
+      flush_manager_(std::make_unique<FlushManager>(options_.options)),
+      compaction_manager_(
+          std::make_unique<CompactionManager>(options_.options)),
+      levels_(static_cast<std::size_t>(options_.options.max_level) + 1) {}
 
 StorageEngine::StorageEngine(StorageEngine&& other) noexcept
     : options_(std::move(other.options_)),
@@ -117,7 +120,8 @@ StorageEngine::StorageEngine(StorageEngine&& other) noexcept
       immutable_(std::move(other.immutable_)),
       wal_(std::move(other.wal_)),
       flush_manager_(std::move(other.flush_manager_)),
-      tables_(std::move(other.tables_)) {
+      compaction_manager_(std::move(other.compaction_manager_)),
+      levels_(std::move(other.levels_)) {
   other.open_ = false;
 }
 
@@ -134,7 +138,8 @@ StorageEngine& StorageEngine::operator=(StorageEngine&& other) noexcept {
     immutable_ = std::move(other.immutable_);
     wal_ = std::move(other.wal_);
     flush_manager_ = std::move(other.flush_manager_);
-    tables_ = std::move(other.tables_);
+    compaction_manager_ = std::move(other.compaction_manager_);
+    levels_ = std::move(other.levels_);
     other.open_ = false;
   }
   return *this;
@@ -146,27 +151,42 @@ StorageEngine::~StorageEngine() {
   }
 }
 
+std::size_t StorageEngine::SSTableCount() const {
+  std::size_t n = 0;
+  for (const auto& level : levels_) {
+    n += level.size();
+  }
+  return n;
+}
+
+std::size_t StorageEngine::LevelFileCount(int level) const {
+  if (level < 0 || static_cast<std::size_t>(level) >= levels_.size()) {
+    return 0;
+  }
+  return levels_[static_cast<std::size_t>(level)].size();
+}
+
 std::filesystem::path StorageEngine::WalPath() const {
   return options_.db_path / "wal" / "000001.wal";
 }
 
-std::filesystem::path StorageEngine::NextSSTablePath() {
+std::filesystem::path StorageEngine::NextSSTablePath(int level) {
   const auto name = fmt::format("{:06}.sst", next_file_number_++);
-  return options_.db_path / "sstables" / "L0" / name;
+  return options_.db_path / "sstables" / fmt::format("L{}", level) / name;
 }
 
 Status StorageEngine::EnsureDirectoryLayout() const {
   const auto& root = options_.db_path;
-  const std::filesystem::path dirs[] = {
+  std::vector<std::filesystem::path> dirs = {
       root,
       root / "wal",
       root / "sstables",
-      root / "sstables" / "L0",
-      root / "sstables" / "L1",
-      root / "sstables" / "L2",
       root / "metadata",
       root / "logs",
   };
+  for (int level = 0; level <= options_.options.max_level; ++level) {
+    dirs.push_back(root / "sstables" / fmt::format("L{}", level));
+  }
 
   std::error_code ec;
   for (const auto& dir : dirs) {
@@ -198,8 +218,7 @@ Status StorageEngine::RecoverFromWal() {
 }
 
 Status StorageEngine::LoadSSTables() {
-  tables_.clear();
-  std::vector<std::filesystem::path> files;
+  levels_.assign(static_cast<std::size_t>(options_.options.max_level) + 1, {});
   std::error_code ec;
   for (int level = 0; level <= options_.options.max_level; ++level) {
     const auto dir =
@@ -207,6 +226,7 @@ Status StorageEngine::LoadSSTables() {
     if (!std::filesystem::exists(dir)) {
       continue;
     }
+    std::vector<std::filesystem::path> files;
     for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
       if (ec) {
         return Status::IOError(ec.message());
@@ -215,22 +235,23 @@ Status StorageEngine::LoadSSTables() {
         files.push_back(entry.path());
       }
     }
-  }
-  std::sort(files.begin(), files.end());
-  for (auto it = files.rbegin(); it != files.rend(); ++it) {
-    auto opened = SSTableReader::Open(*it);
-    if (!opened.ok()) {
-      return opened.status();
-    }
-    const auto& name = it->stem().string();
-    try {
-      const uint64_t num = std::stoull(name);
-      if (num >= next_file_number_) {
-        next_file_number_ = num + 1;
+    std::sort(files.begin(), files.end());
+    auto& level_tables = levels_[static_cast<std::size_t>(level)];
+    for (auto it = files.rbegin(); it != files.rend(); ++it) {
+      auto opened = SSTableReader::Open(*it);
+      if (!opened.ok()) {
+        return opened.status();
       }
-    } catch (...) {
+      const auto& name = it->stem().string();
+      try {
+        const uint64_t num = std::stoull(name);
+        if (num >= next_file_number_) {
+          next_file_number_ = num + 1;
+        }
+      } catch (...) {
+      }
+      level_tables.push_back(std::move(opened.value()));
     }
-    tables_.push_back(std::move(opened.value()));
   }
   return Status::OK();
 }
@@ -293,8 +314,26 @@ StatusOr<StorageEngine> StorageEngine::Open(const DBOptions& options) {
   engine.open_ = true;
   LogInfo("opened database at {} (seq={}, sstables={})",
           options.db_path.string(), engine.last_sequence_,
-          engine.tables_.size());
+          engine.SSTableCount());
   return engine;
+}
+
+Status StorageEngine::MaybeCompactLevels() {
+  for (int level = 0; level < options_.options.max_level; ++level) {
+    auto& level_tables = levels_[static_cast<std::size_t>(level)];
+    auto result = compaction_manager_->MaybeCompact(
+        level, &level_tables, options_.db_path, &next_file_number_);
+    if (!result.ok()) {
+      return result.status();
+    }
+    if (result.value()) {
+      const int out_level = std::min(level + 1, options_.options.max_level);
+      levels_[static_cast<std::size_t>(out_level)].insert(
+          levels_[static_cast<std::size_t>(out_level)].begin(),
+          std::move(result.value()));
+    }
+  }
+  return Status::OK();
 }
 
 Status StorageEngine::MaybeFlush() {
@@ -317,18 +356,18 @@ Status StorageEngine::FlushImmutable() {
     immutable_.reset();
     return Status::OK();
   }
-  const auto path = NextSSTablePath();
+  const auto path = NextSSTablePath(0);
   auto flushed = flush_manager_->FlushToFile(*immutable_, path);
   if (!flushed.ok()) {
     return flushed.status();
   }
-  tables_.insert(tables_.begin(), std::move(flushed.value()));
+  levels_[0].insert(levels_[0].begin(), std::move(flushed.value()));
   immutable_.reset();
   if (Status s = RotateWal(); !s.ok()) {
     return s;
   }
   LogInfo("flushed immutable memtable to {}", path.string());
-  return Status::OK();
+  return MaybeCompactLevels();
 }
 
 Status StorageEngine::Put(std::string_view key, std::string_view value) {
@@ -399,16 +438,18 @@ StatusOr<std::string> StorageEngine::Get(std::string_view key) const {
     return mem->value;
   }
 
-  for (const auto& table : tables_) {
-    auto found = table->Get(key);
-    if (!found.ok()) {
-      return found.status();
-    }
-    if (found.value().has_value()) {
-      if (found.value()->IsTombstone()) {
-        return Status::NotFound("key deleted");
+  for (const auto& level : levels_) {
+    for (const auto& table : level) {
+      auto found = table->Get(key);
+      if (!found.ok()) {
+        return found.status();
       }
-      return found.value()->value;
+      if (found.value().has_value()) {
+        if (found.value()->IsTombstone()) {
+          return Status::NotFound("key deleted");
+        }
+        return found.value()->value;
+      }
     }
   }
   return Status::NotFound("key not found");
@@ -429,6 +470,13 @@ Status StorageEngine::Flush() {
   immutable_ = std::move(memtable_);
   memtable_ = std::make_unique<MemTable>();
   return FlushImmutable();
+}
+
+Status StorageEngine::Compact() {
+  if (!open_) {
+    return Status::InvalidArgument("database is not open");
+  }
+  return MaybeCompactLevels();
 }
 
 std::unique_ptr<Iterator> StorageEngine::NewIterator(

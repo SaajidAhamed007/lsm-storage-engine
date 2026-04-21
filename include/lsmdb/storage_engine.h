@@ -8,6 +8,7 @@
 
 #include "lsmdb/options.h"
 #include "lsmdb/status.h"
+#include "lsmdb/storage/compaction/compaction_manager.h"
 #include "lsmdb/storage/memtable/memtable.h"
 #include "lsmdb/storage/sstable/flush_manager.h"
 #include "lsmdb/storage/sstable/sstable_reader.h"
@@ -44,6 +45,7 @@ class StorageEngine {
   [[nodiscard]] Status Delete(std::string_view key);
   [[nodiscard]] StatusOr<std::string> Get(std::string_view key) const;
   [[nodiscard]] Status Flush();
+  [[nodiscard]] Status Compact();
 
   [[nodiscard]] std::unique_ptr<Iterator> NewIterator(
       std::string_view start = {}, std::string_view end = {}) const;
@@ -53,7 +55,8 @@ class StorageEngine {
 
   [[nodiscard]] const DBOptions& options() const { return options_; }
   [[nodiscard]] SequenceNumber LastSequence() const { return last_sequence_; }
-  [[nodiscard]] std::size_t SSTableCount() const { return tables_.size(); }
+  [[nodiscard]] std::size_t SSTableCount() const;
+  [[nodiscard]] std::size_t LevelFileCount(int level) const;
   [[nodiscard]] bool HasImmutableMemTable() const {
     return immutable_ != nullptr;
   }
@@ -68,8 +71,9 @@ class StorageEngine {
   [[nodiscard]] Status RotateWal();
   [[nodiscard]] Status MaybeFlush();
   [[nodiscard]] Status FlushImmutable();
+  [[nodiscard]] Status MaybeCompactLevels();
   [[nodiscard]] std::filesystem::path WalPath() const;
-  [[nodiscard]] std::filesystem::path NextSSTablePath();
+  [[nodiscard]] std::filesystem::path NextSSTablePath(int level);
   [[nodiscard]] std::optional<Entry> GetFromMemTables(
       std::string_view key) const;
 
@@ -81,7 +85,9 @@ class StorageEngine {
   std::unique_ptr<MemTable> immutable_;
   std::unique_ptr<WalWriter> wal_;
   std::unique_ptr<FlushManager> flush_manager_;
-  std::vector<std::shared_ptr<SSTableReader>> tables_;
+  std::unique_ptr<CompactionManager> compaction_manager_;
+  // levels_[i] newest-first within the level.
+  std::vector<std::vector<std::shared_ptr<SSTableReader>>> levels_;
 };
 
 }  // namespace lsmdb
