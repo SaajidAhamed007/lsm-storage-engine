@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "lsmdb/storage/iterator/merging_iterator.h"
 #include "lsmdb/utils/logger.h"
 
 namespace lsmdb {
@@ -17,88 +18,6 @@ class EmptyIterator final : public Iterator {
   [[nodiscard]] std::string_view key() const override { return {}; }
   [[nodiscard]] std::string_view value() const override { return {}; }
   [[nodiscard]] Status status() const override { return Status::OK(); }
-};
-
-class MemTableIteratorAdapter final : public Iterator {
- public:
-  explicit MemTableIteratorAdapter(MemTable::Iterator it, std::string start,
-                                   std::string end)
-      : it_(it), start_(std::move(start)), end_(std::move(end)) {
-    if (!start_.empty()) {
-      it_.Seek(start_);
-    } else {
-      it_.SeekToFirst();
-    }
-    SkipInvisible();
-  }
-
-  [[nodiscard]] bool Valid() const override {
-    return it_.Valid() && status_.ok() && InRange();
-  }
-
-  void SeekToFirst() override {
-    if (!start_.empty()) {
-      it_.Seek(start_);
-    } else {
-      it_.SeekToFirst();
-    }
-    SkipInvisible();
-  }
-
-  void Seek(std::string_view key) override {
-    std::string target(key);
-    if (!start_.empty() && target < start_) {
-      target = start_;
-    }
-    it_.Seek(target);
-    SkipInvisible();
-  }
-
-  void Next() override {
-    if (!it_.Valid()) {
-      return;
-    }
-    const std::string cur(it_.key());
-    it_.Next();
-    while (it_.Valid() && it_.key() == cur) {
-      it_.Next();
-    }
-    SkipInvisible();
-  }
-
-  [[nodiscard]] std::string_view key() const override { return it_.key(); }
-  [[nodiscard]] std::string_view value() const override { return it_.value(); }
-  [[nodiscard]] Status status() const override { return status_; }
-
- private:
-  [[nodiscard]] bool InRange() const {
-    if (!it_.Valid()) {
-      return false;
-    }
-    if (!end_.empty() && it_.key() >= end_) {
-      return false;
-    }
-    return true;
-  }
-
-  void SkipInvisible() {
-    while (it_.Valid() && InRange()) {
-      if (it_.type() == ValueType::kDelete) {
-        const std::string cur(it_.key());
-        it_.Next();
-        while (it_.Valid() && it_.key() == cur) {
-          it_.Next();
-        }
-        continue;
-      }
-      break;
-    }
-  }
-
-  MemTable::Iterator it_;
-  std::string start_;
-  std::string end_;
-  Status status_;
 };
 
 }  // namespace
@@ -481,11 +400,26 @@ Status StorageEngine::Compact() {
 
 std::unique_ptr<Iterator> StorageEngine::NewIterator(
     std::string_view start, std::string_view end) const {
-  if (!open_ || !memtable_) {
+  if (!open_) {
     return std::make_unique<EmptyIterator>();
   }
-  return std::make_unique<MemTableIteratorAdapter>(
-      memtable_->NewIterator(), std::string(start), std::string(end));
+
+  std::vector<std::unique_ptr<InternalIterator>> children;
+  children.push_back(
+      std::make_unique<MemTableInternalIterator>(memtable_->NewIterator()));
+  if (immutable_ != nullptr) {
+    children.push_back(std::make_unique<MemTableInternalIterator>(
+        immutable_->NewIterator()));
+  }
+  for (const auto& level : levels_) {
+    for (const auto& table : level) {
+      children.push_back(
+          std::make_unique<SSTableInternalIterator>(table->NewIterator()));
+    }
+  }
+  return std::make_unique<MergingIterator>(std::move(children),
+                                           std::string(start),
+                                           std::string(end));
 }
 
 Status StorageEngine::Close() {

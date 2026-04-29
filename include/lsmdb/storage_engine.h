@@ -8,6 +8,7 @@
 
 #include "lsmdb/options.h"
 #include "lsmdb/status.h"
+#include "lsmdb/iterator.h"
 #include "lsmdb/storage/compaction/compaction_manager.h"
 #include "lsmdb/storage/memtable/memtable.h"
 #include "lsmdb/storage/sstable/flush_manager.h"
@@ -15,20 +16,6 @@
 #include "lsmdb/storage/wal/wal.h"
 
 namespace lsmdb {
-
-class Iterator {
- public:
-  virtual ~Iterator() = default;
-
-  [[nodiscard]] virtual bool Valid() const = 0;
-  virtual void SeekToFirst() = 0;
-  virtual void Seek(std::string_view key) = 0;
-  virtual void Next() = 0;
-
-  [[nodiscard]] virtual std::string_view key() const = 0;
-  [[nodiscard]] virtual std::string_view value() const = 0;
-  [[nodiscard]] virtual Status status() const = 0;
-};
 
 class StorageEngine {
  public:

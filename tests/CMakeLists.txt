@@ -9,6 +9,7 @@ add_executable(lsmdb_tests
   flush_test.cpp
   bloom_test.cpp
   compaction_test.cpp
+  iterator_test.cpp
 )
 
 target_link_libraries(lsmdb_tests
