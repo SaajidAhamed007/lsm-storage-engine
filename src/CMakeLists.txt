@@ -9,6 +9,7 @@ add_library(lsmdb
   storage/bloom/bloom_filter.cpp
   storage/compaction/compaction_manager.cpp
   storage/iterator/merging_iterator.cpp
+  storage/recovery/recovery.cpp
   utils/crc32.cpp
   utils/logger.cpp
   utils/version.cpp

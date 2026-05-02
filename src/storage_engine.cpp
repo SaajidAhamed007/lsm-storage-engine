@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "lsmdb/storage/iterator/merging_iterator.h"
+#include "lsmdb/storage/recovery/recovery.h"
 #include "lsmdb/utils/logger.h"
 
 namespace lsmdb {
@@ -120,20 +121,7 @@ Status StorageEngine::EnsureDirectoryLayout() const {
 }
 
 Status StorageEngine::RecoverFromWal() {
-  return WalReader::Replay(
-      WalPath().string(), [&](const WalRecord& record) -> Status {
-        if (record.sequence > last_sequence_) {
-          last_sequence_ = record.sequence;
-        }
-        if (record.type == WalRecordType::kPut) {
-          memtable_->Put(record.key, record.value, record.sequence);
-        } else if (record.type == WalRecordType::kDelete) {
-          memtable_->Delete(record.key, record.sequence);
-        } else {
-          return Status::Corruption("unknown wal record during recovery");
-        }
-        return Status::OK();
-      });
+  return Recovery::ReplayWal(WalPath(), memtable_.get(), &last_sequence_);
 }
 
 Status StorageEngine::LoadSSTables() {
