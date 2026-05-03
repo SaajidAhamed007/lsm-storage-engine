@@ -1,0 +1,7 @@
+metric,ops_per_sec_or_ms,p50_us,p99_us,extra
+write,130390,4.818,15.36,38.3465
+read,160846,3.84,6.633,31.0856
+missing_read,3.73381e+06,,,1.33912
+recovery_ms,5.23966,,,5000
+compaction_ms,0.001955
+range_scan,3.03078e+06,,,5000,1.64974
