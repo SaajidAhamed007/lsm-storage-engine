@@ -70,7 +70,8 @@ Status SSTableReader::ParseFooter() {
   const std::string_view footer_view(data_.data() + data_.size() - kSstFooterSize,
                                      kSstFooterSize);
   if (footer_view.substr(0, 4) != std::string_view(kSstMagic, 4)) {
-    return Status::Corruption("bad sstable magic");
+    return Status::Corruption(fmt::format(
+        "bad sstable magic in {} (expected LSM1)", path_.string()));
   }
   std::string_view body = footer_view.substr(0, kSstFooterSize - 4);
   const uint32_t expected = Crc32(body);
@@ -81,13 +82,23 @@ Status SSTableReader::ParseFooter() {
       !GetFixed32(footer_view, &off, &footer_.bloom_size) ||
       !GetFixed64(footer_view, &off, &footer_.entry_count) ||
       !GetFixed32(footer_view, &off, &footer_.crc)) {
-    return Status::Corruption("truncated sstable footer");
+    return Status::Corruption(
+        fmt::format("truncated sstable footer in {}", path_.string()));
   }
   if (footer_.crc != expected) {
-    return Status::Corruption("sstable footer crc mismatch");
+    return Status::Corruption(fmt::format(
+        "sstable footer crc mismatch in {} (stored={:#x} computed={:#x})",
+        path_.string(), footer_.crc, expected));
   }
   if (footer_.index_offset + footer_.index_size > data_.size() - kSstFooterSize) {
-    return Status::Corruption("sstable index out of range");
+    return Status::Corruption(
+        fmt::format("sstable index out of range in {}", path_.string()));
+  }
+  if (footer_.bloom_size > 0 &&
+      footer_.bloom_offset + footer_.bloom_size >
+          data_.size() - kSstFooterSize) {
+    return Status::Corruption(
+        fmt::format("sstable bloom out of range in {}", path_.string()));
   }
   return Status::OK();
 }

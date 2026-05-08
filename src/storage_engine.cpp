@@ -193,6 +193,15 @@ StatusOr<StorageEngine> StorageEngine::Open(const DBOptions& options) {
   if (options.db_path.empty()) {
     return Status::InvalidArgument("db_path must not be empty");
   }
+  if (options.options.write_buffer_size == 0) {
+    return Status::InvalidArgument("write_buffer_size must be > 0");
+  }
+  if (options.options.size_tiered_threshold < 2) {
+    return Status::InvalidArgument("size_tiered_threshold must be >= 2");
+  }
+  if (options.options.max_level < 0) {
+    return Status::InvalidArgument("max_level must be >= 0");
+  }
 
   const bool exists = std::filesystem::exists(options.db_path);
   if (!exists && !options.create_if_missing) {
@@ -209,9 +218,15 @@ StatusOr<StorageEngine> StorageEngine::Open(const DBOptions& options) {
     return s;
   }
   if (Status s = engine.LoadSSTables(); !s.ok()) {
+    LogError("failed loading sstables from {}: {}", options.db_path.string(),
+             s.ToString());
     return s;
   }
+  // WAL recovery: CRC failures truncate replay at the first bad record
+  // (torn write / crash mid-append). Earlier valid records are applied.
   if (Status s = engine.RecoverFromWal(); !s.ok()) {
+    LogError("wal recovery failed for {}: {}", options.db_path.string(),
+             s.ToString());
     return s;
   }
   if (Status s = engine.OpenWalWriter(); !s.ok()) {
