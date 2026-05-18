@@ -12,6 +12,7 @@ add_executable(lsmdb_tests
   iterator_test.cpp
   recovery_test.cpp
   robustness_test.cpp
+  integration_test.cpp
 )
 
 target_link_libraries(lsmdb_tests
