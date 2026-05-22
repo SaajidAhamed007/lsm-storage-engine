@@ -8,14 +8,15 @@ Inspired by LevelDB, RocksDB, Pebble, and BadgerDB — implemented from scratch 
 
 ## Features
 
-- Durable writes via Write-Ahead Log (`fsync` before MemTable insert)
-- Skip-list MemTable with deterministic height assignment
-- Immutable SSTables with sparse index + Bloom filters
-- Automatic MemTable flush on size threshold
-- Size-tiered compaction across L0 / L1 / L2
-- Ordered range scans via k-way merge iterator
-- Crash recovery by WAL replay + SSTable discovery
-- Manual Bloom filter (configurable bits-per-key)
+- Durable writes via Write-Ahead Log — CRC-framed records, `fsync` before the MemTable insert
+- Skip-list MemTable with deterministic, hash-derived node heights (p = 1/4)
+- Immutable SSTables with a sparse index and hand-rolled Bloom filters
+- Atomic SSTable installation (write to `.tmp`, `fsync`, `rename`, `fsync` the directory)
+- Automatic MemTable flush on a size threshold
+- File-count-triggered compaction promoting L0 → L1 → L2
+- Ordered range scans via a k-way merge iterator (binary min-heap)
+- Crash recovery by SSTable discovery plus WAL replay, with sequence numbers recovered from file metadata
+- Tombstone deletes, collected only when no deeper level can still expose an older version
 
 ## Requirements
 
@@ -38,6 +39,9 @@ ctest --test-dir build --output-on-failure
 
 ## CLI
 
+The CLI is a skeleton — it opens and closes a database to verify the layout. There are no
+`put`/`get`/`scan` subcommands yet; use the library API or the tests.
+
 ```bash
 ./build/src/lsmdb --version
 ./build/src/lsmdb --db ./data
@@ -46,22 +50,36 @@ ctest --test-dir build --output-on-failure
 ## Benchmarks
 
 ```bash
+# default: system temp dir, no fsync
 ./build/benchmarks/lsmdb_bench -n 20000 -o docs/benchmarks/results.csv
+
+# durable writes on real storage
+./build/benchmarks/lsmdb_bench -n 500 --sync --dir /path/on/real/disk
 ```
 
-Measured on this machine (`n=20000`, `sync_writes=false`, Release build):
+Write throughput depends almost entirely on two things the flags control, so all three
+configurations are reported rather than just the flattering one:
 
-| Workload | Result |
-|---|---|
-| Write throughput | **147,859 ops/s** (p50 4.75 µs, p99 10.49 µs) |
-| Point read | **253,362 ops/s** (p50 1.96 µs, p99 4.82 µs) |
-| Missing-key read (Bloom) | **4.94M ops/s** |
-| WAL recovery (20k keys) | **13.4 ms** |
-| Range scan | **5.75M keys/s** |
+| Configuration                  | Write throughput | Write p50    | Point read    |
+| ------------------------------ | ---------------- | ------------ | ------------- |
+| tmpfs, `fsync` off (n=20000)   | 330,392 ops/s    | 2.4 µs       | 990,144 ops/s |
+| ext4 NVMe, `fsync` off (n=500) | 44,769 ops/s     | 17.0 µs      | 75,491 ops/s  |
+| ext4 NVMe, `fsync` on (n=500)  | **160 ops/s**    | **6,325 µs** | 858,960 ops/s |
+
+The 2,000× spread between the first and last row is the headline result: one `fsync` per
+`Put` with no group commit makes durable write throughput device-bound. Note that the
+system temp directory is **tmpfs on most Linux setups**, so the default run measures RAM and
+`fsync` is a no-op there — the `--dir` flag exists to avoid quietly reporting that as disk
+performance.
+
+Other measurements (tmpfs, n=20000): missing-key reads 2.85M ops/s (Bloom fast path),
+range scan 4.00M keys/s, recovery of 20k WAL records 17.1 ms.
+
+Read these with [the methodology caveats](docs/DEEP_DIVE.md#19-benchmarks) in mind — in
+particular, whole SSTables are held in RAM, so read numbers measure in-memory search rather
+than I/O, and the `compaction` phase mostly measures an empty call.
 
 Raw CSV: [docs/benchmarks/results.csv](docs/benchmarks/results.csv)
-
-Numbers are environment-specific — re-run the bench binary rather than copying these as absolute truth.
 
 ## Architecture
 
@@ -74,13 +92,14 @@ Get → MemTable → Immutable MemTable → SSTables (Bloom → sparse index →
 
 ## Documentation
 
-| Doc | Topic |
-|---|---|
-| [docs/architecture.md](docs/architecture.md) | LSM layout, write/read paths |
-| [docs/sstable_format.md](docs/sstable_format.md) | Binary SSTable layout |
-| [docs/wal_recovery.md](docs/wal_recovery.md) | WAL format and crash recovery |
-| [docs/tradeoffs.md](docs/tradeoffs.md) | Read / write / space amplification |
-| [docs/benchmarks/results.csv](docs/benchmarks/results.csv) | Measured metrics |
+| Doc                                                        | Topic                                            |
+| ---------------------------------------------------------- | ------------------------------------------------ |
+| [docs/DEEP_DIVE.md](docs/DEEP_DIVE.md)                     | Full code walkthrough, complexity, learning path |
+| [docs/architecture.md](docs/architecture.md)               | LSM layout, write/read paths                     |
+| [docs/sstable_format.md](docs/sstable_format.md)           | Binary SSTable layout                            |
+| [docs/wal_recovery.md](docs/wal_recovery.md)               | WAL format and crash recovery                    |
+| [docs/tradeoffs.md](docs/tradeoffs.md)                     | Read / write / space amplification               |
+| [docs/benchmarks/results.csv](docs/benchmarks/results.csv) | Measured metrics                                 |
 
 ## Project layout
 
@@ -93,14 +112,46 @@ docs/              Design notes
 data/              Runtime DB directory (gitignored)
 ```
 
+## Known limitations
+
+Stated explicitly so the docs match the code:
+
+- **Single-threaded.** No background flush or compaction threads, no locks on data, no
+  atomics. Flush and compaction run inline inside `Put`, which makes write latency bimodal.
+  The only mutex in the project guards the logger.
+- **Whole SSTables are held in RAM.** `SSTableReader` reads each file fully into memory at
+  open, so resident memory scales with database size and `Open` is O(bytes on disk). There is
+  no block cache because nothing is ever evicted.
+- **No data blocks or restart points.** The SSTable body is a flat run of entries; the
+  effective granularity is the 16 entries between two sparse-index entries.
+- **Checksums cover the WAL records and the SSTable footer only.** Bit rot inside an SSTable's
+  data region is not detected.
+- **No MANIFEST.** State is rebuilt by scanning directories and parsing file names, so there
+  is no atomic multi-file transition.
+- **Compaction is file-count-triggered, not size-tiered.** When a level reaches the threshold
+  the entire level is merged into a single file, so deeper files grow without bound, and
+  `max_level` (L2) is never compacted.
+- **No per-file key ranges**, so a point read probes every file, relying on Bloom filters
+  alone to prune.
+- **No snapshots or MVCC.** Sequence numbers provide write ordering only; readers cannot pin
+  a version, and mutating the database while iterating invalidates the iterator.
+- **No file locking.** Two processes opening the same directory will corrupt it.
+- **No compression** and no prefix compression, so keys are stored in full.
+
 ## Future improvements
 
-- Leveled compaction
-- Block cache
-- Compression (Snappy / LZ4)
-- Memory-mapped SSTable reads
-- Concurrent background compaction
-- Multi-file WAL rotation with MANIFEST
+In rough priority order:
+
+- MANIFEST / version metadata to replace directory scanning
+- Streaming SSTable writer with real data blocks and per-block CRCs
+- `pread` per block plus an LRU block cache, so memory stops scaling with data size
+- Per-file key ranges (fence pointers) to prune files without a Bloom probe
+- Background flush and compaction threads with reference-counted versions for readers
+- Group commit for the WAL, to make `sync_writes=true` usable
+- Real leveled compaction with size ratios and overlap-based input selection
+- Arena allocator for MemTable nodes
+- Varint encoding and prefix compression
+- Snapshots, `WriteBatch`, compression (Snappy / LZ4), memory-mapped reads
 
 ## License
 

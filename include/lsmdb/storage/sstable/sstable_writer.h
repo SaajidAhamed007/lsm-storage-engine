@@ -11,9 +11,10 @@
 
 namespace lsmdb {
 
-constexpr char kSstMagic[4] = {'L', 'S', 'M', '1'};
+// LSM2 added max_sequence to the footer; LSM1 files are not readable.
+constexpr char kSstMagic[4] = {'L', 'S', 'M', '2'};
 constexpr std::size_t kSstFooterSize =
-    4 + 8 + 4 + 8 + 4 + 8 + 4;  // magic + index + bloom + count + crc
+    4 + 8 + 4 + 8 + 4 + 8 + 8 + 4; // magic + index + bloom + count + seq + crc
 
 struct SstIndexEntry {
   std::string key;
@@ -26,21 +27,24 @@ struct SstFooter {
   uint64_t bloom_offset{0};
   uint32_t bloom_size{0};
   uint64_t entry_count{0};
+  // Largest sequence number stored in this file. Recovered at startup so the
+  // engine never reissues a sequence that already exists on disk.
+  SequenceNumber max_sequence{0};
   uint32_t crc{0};
 };
 
 class SSTableWriter {
- public:
+public:
   explicit SSTableWriter(Options options);
 
-  void Add(const Entry& entry);
-  [[nodiscard]] Status Finish(const std::filesystem::path& path);
+  void Add(const Entry &entry);
+  [[nodiscard]] Status Finish(const std::filesystem::path &path);
 
   [[nodiscard]] uint64_t entry_count() const { return entries_.size(); }
 
- private:
+private:
   Options options_;
   std::vector<Entry> entries_;
 };
 
-}  // namespace lsmdb
+} // namespace lsmdb

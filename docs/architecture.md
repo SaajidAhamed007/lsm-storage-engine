@@ -54,7 +54,21 @@ Durability invariant: **WAL → fsync → MemTable**. Never reverse.
 
 ## Levels and compaction
 
-Size-tiered compaction: when a level has ≥ `size_tiered_threshold` files (default 4), merge them into one SSTable on the next level. Newest sequence wins; tombstones are dropped for keys fully covered by the compacted set.
+When a level has ≥ `size_tiered_threshold` files (default 4), **every** file in that level is
+merged into one SSTable on the next level and the inputs are deleted. Newest sequence wins,
+with ties broken toward the newer input file.
+
+This is a file-count trigger rather than true size-tiered compaction: there is no grouping of
+similarly sized runs, no overlap analysis, and no per-level size limit. Only L0 and L1 are
+compacted — `max_level` is a terminal level and grows without bound.
+
+A tombstone is only discarded when no level below the merge output can still hold an older
+version of that key. Deeper readers are already resident, so the check is a Bloom probe per
+deeper file. Dropping unconditionally would make a deleted key reappear as soon as its
+tombstone was compacted away while an older value survived in L1 or L2.
+
+Directory layout (`metadata/` and `logs/` are created but currently unused — there is no
+MANIFEST, and logging goes to stderr):
 
 ```
 data/
@@ -68,15 +82,22 @@ data/
 
 ## Module map
 
-| Module | Responsibility |
-|---|---|
-| `WALManager` | Append-only log, fsync, replay |
-| `MemTable` | Deterministic skip list |
-| `FlushManager` | MemTable → SSTable |
-| `SSTableWriter/Reader` | Binary format, index, bloom |
-| `CompactionManager` | Size-tiered merges |
-| `MergingIterator` | Ordered range scans |
-| `Recovery` | Startup WAL replay |
-| `BloomFilter` | Probabilistic negative lookups |
+| Module                    | Responsibility                              |
+| ------------------------- | ------------------------------------------- |
+| `WalWriter` / `WalReader` | Append-only log, fsync, framed replay       |
+| `MemTable`                | Deterministic skip list                     |
+| `FlushManager`            | MemTable → SSTable                          |
+| `SSTableWriter/Reader`    | Binary format, index, bloom, atomic install |
+| `CompactionManager`       | Level merges and tombstone collection       |
+| `MergingIterator`         | Ordered range scans                         |
+| `Recovery`                | Startup WAL replay                          |
+| `BloomFilter`             | Probabilistic negative lookups              |
 
 `StorageEngine` owns these managers by composition — no God class.
+
+## Concurrency
+
+None. The engine is single-threaded: flush and compaction run inline inside `Put`, there are
+no locks on data, and the only mutex in the project guards the logger. The immutable MemTable
+slot exists and the read path handles it, but because flushing is synchronous it is never
+non-null across a call boundary.

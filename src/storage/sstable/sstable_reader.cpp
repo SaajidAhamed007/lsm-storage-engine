@@ -14,8 +14,8 @@
 
 namespace lsmdb {
 
-StatusOr<std::shared_ptr<SSTableReader>> SSTableReader::Open(
-    std::filesystem::path path) {
+StatusOr<std::shared_ptr<SSTableReader>>
+SSTableReader::Open(std::filesystem::path path) {
   auto reader = std::shared_ptr<SSTableReader>(new SSTableReader());
   reader->path_ = std::move(path);
   if (Status s = reader->Load(); !s.ok()) {
@@ -67,11 +67,11 @@ Status SSTableReader::Load() {
 }
 
 Status SSTableReader::ParseFooter() {
-  const std::string_view footer_view(data_.data() + data_.size() - kSstFooterSize,
-                                     kSstFooterSize);
+  const std::string_view footer_view(
+      data_.data() + data_.size() - kSstFooterSize, kSstFooterSize);
   if (footer_view.substr(0, 4) != std::string_view(kSstMagic, 4)) {
-    return Status::Corruption(fmt::format(
-        "bad sstable magic in {} (expected LSM1)", path_.string()));
+    return Status::Corruption(
+        fmt::format("bad sstable magic in {} (expected LSM1)", path_.string()));
   }
   std::string_view body = footer_view.substr(0, kSstFooterSize - 4);
   const uint32_t expected = Crc32(body);
@@ -81,6 +81,7 @@ Status SSTableReader::ParseFooter() {
       !GetFixed64(footer_view, &off, &footer_.bloom_offset) ||
       !GetFixed32(footer_view, &off, &footer_.bloom_size) ||
       !GetFixed64(footer_view, &off, &footer_.entry_count) ||
+      !GetFixed64(footer_view, &off, &footer_.max_sequence) ||
       !GetFixed32(footer_view, &off, &footer_.crc)) {
     return Status::Corruption(
         fmt::format("truncated sstable footer in {}", path_.string()));
@@ -90,13 +91,13 @@ Status SSTableReader::ParseFooter() {
         "sstable footer crc mismatch in {} (stored={:#x} computed={:#x})",
         path_.string(), footer_.crc, expected));
   }
-  if (footer_.index_offset + footer_.index_size > data_.size() - kSstFooterSize) {
+  if (footer_.index_offset + footer_.index_size >
+      data_.size() - kSstFooterSize) {
     return Status::Corruption(
         fmt::format("sstable index out of range in {}", path_.string()));
   }
-  if (footer_.bloom_size > 0 &&
-      footer_.bloom_offset + footer_.bloom_size >
-          data_.size() - kSstFooterSize) {
+  if (footer_.bloom_size > 0 && footer_.bloom_offset + footer_.bloom_size >
+                                    data_.size() - kSstFooterSize) {
     return Status::Corruption(
         fmt::format("sstable bloom out of range in {}", path_.string()));
   }
@@ -124,8 +125,8 @@ Status SSTableReader::ParseIndex() {
   return Status::OK();
 }
 
-Status SSTableReader::DecodeEntryAt(std::size_t offset, Entry* out,
-                                    std::size_t* next_offset) const {
+Status SSTableReader::DecodeEntryAt(std::size_t offset, Entry *out,
+                                    std::size_t *next_offset) const {
   std::size_t off = offset;
   uint32_t key_len = 0;
   if (!GetFixed32(data_, &off, &key_len)) {
@@ -166,7 +167,7 @@ StatusOr<std::optional<Entry>> SSTableReader::Get(std::string_view key) const {
   if (!index_.empty()) {
     auto it = std::upper_bound(
         index_.begin(), index_.end(), key,
-        [](std::string_view k, const SstIndexEntry& e) { return k < e.key; });
+        [](std::string_view k, const SstIndexEntry &e) { return k < e.key; });
     if (it != index_.begin()) {
       --it;
     }
@@ -192,7 +193,7 @@ StatusOr<std::optional<Entry>> SSTableReader::Get(std::string_view key) const {
   return std::optional<Entry>(std::nullopt);
 }
 
-SSTableReader::Iterator::Iterator(const SSTableReader* table) : table_(table) {}
+SSTableReader::Iterator::Iterator(const SSTableReader *table) : table_(table) {}
 
 bool SSTableReader::Iterator::Valid() const { return valid_; }
 
@@ -206,7 +207,7 @@ void SSTableReader::Iterator::Seek(std::string_view key) {
   if (!table_->index_.empty()) {
     auto it = std::upper_bound(
         table_->index_.begin(), table_->index_.end(), key,
-        [](std::string_view k, const SstIndexEntry& e) { return k < e.key; });
+        [](std::string_view k, const SstIndexEntry &e) { return k < e.key; });
     if (it != table_->index_.begin()) {
       --it;
     }
@@ -263,4 +264,4 @@ std::string_view SSTableReader::Iterator::value() const {
   return current_.value;
 }
 
-}  // namespace lsmdb
+} // namespace lsmdb

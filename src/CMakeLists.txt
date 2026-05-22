@@ -11,6 +11,7 @@ add_library(lsmdb
   storage/iterator/merging_iterator.cpp
   storage/recovery/recovery.cpp
   utils/crc32.cpp
+  utils/file_util.cpp
   utils/logger.cpp
   utils/version.cpp
 )
