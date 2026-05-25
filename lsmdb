@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Convenience launcher: ./lsmdb --db ./demo-data
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BIN="$ROOT/build/src/lsmdb"
+if [[ ! -x "$BIN" ]]; then
+  echo "lsmdb binary not found. Build first:" >&2
+  echo "  cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j" >&2
+  exit 1
+fi
+exec "$BIN" "$@"

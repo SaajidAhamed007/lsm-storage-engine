@@ -39,13 +39,60 @@ ctest --test-dir build --output-on-failure
 
 ## CLI
 
-The CLI is a skeleton — it opens and closes a database to verify the layout. There are no
-`put`/`get`/`scan` subcommands yet; use the library API or the tests.
+Interactive shell (Redis-style). After install, just type `lsmdb` in any terminal:
 
 ```bash
-./build/src/lsmdb --version
-./build/src/lsmdb --db ./data
+lsmdb
 ```
+
+```text
+lsmdb> put user:1 alice
+ok
+lsmdb> get user:1
+alice
+lsmdb> exit
+bye
+```
+
+That opens your personal DB at `~/.lsmdb` (override with `LSMDB_PATH` or `--db /path`).
+
+### One-time setup
+
+```bash
+# 1) build
+cd /path/to/lsm-storage-engine
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
+
+# 2) put lsmdb on your PATH (already done if you used the project setup)
+# ~/.local/bin/lsmdb -> build/src/lsmdb
+# export PATH="$HOME/.local/bin:$PATH"   # in ~/.zshrc
+```
+
+Open a **new terminal** (or `source ~/.zshrc`) so PATH picks it up.
+
+You can also run from the repo without installing:
+
+```bash
+./lsmdb --db ./demo-data
+./lsmdb --db ./demo-data shell
+./build/src/lsmdb --db ./demo-data --no-sync
+```
+
+One-shot commands (no shell):
+
+```bash
+lsmdb put user:1 alice
+lsmdb get user:1
+lsmdb scan
+lsmdb delete user:1
+lsmdb flush
+lsmdb compact
+lsmdb stats
+lsmdb --db ./other-data shell
+```
+
+Useful flags: `--no-sync` (faster, less durable), `--write-buffer-size`, `--compaction-threshold`,
+`-v/--verbose` (engine info logs).
 
 ## Benchmarks
 

@@ -1499,9 +1499,9 @@ for the second one."\_
   projects.
 - **`logs/` is never used.** `Logger::SetLogFile` exists (`src/utils/logger.cpp:36`) but is
   never called, so all logging goes to stderr and the `logs/` directory stays empty.
-- **The CLI is a skeleton.** `src/cli/main.cpp` supports only `--version` and `--db`; it
-  opens the database, prints one line, and closes it. There are **no `put`/`get`/`delete`/
-  `scan` subcommands**, so the README's CLI section shows all there is.
+- **The CLI is a real demo front-end.** `src/cli/main.cpp` exposes `put` / `get` / `delete` /
+  `scan` / `flush` / `compact` / `stats`, plus an interactive REPL when no subcommand is given.
+  Values may contain spaces in the REPL via quotes or by joining trailing tokens.
 
 ---
 
@@ -1975,7 +1975,7 @@ Ranked by risk:
 9. **Varint encoding + prefix compression** to cut the >2× framing overhead on small records.
 10. **Snapshots** (sequence pinning) and iterator invalidation safety.
 11. **A model-based fuzz test** against `std::map`.
-12. `WriteBatch` for atomic multi-key writes; a real CLI; a `LOCK` file.
+12. `WriteBatch` for atomic multi-key writes; a `LOCK` file.
 
 ---
 
