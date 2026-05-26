@@ -23,6 +23,18 @@ Inspired by LevelDB, RocksDB, Pebble, and BadgerDB — implemented from scratch 
 - C++20 compiler (GCC 12+ or Clang 15+)
 - CMake 3.20+
 - Git (FetchContent pulls fmt, Catch2, CLI11)
+- A POSIX environment (Linux primary; see below)
+
+## Platform support
+
+| Platform             | Status              | Notes                                                                                                    |
+| -------------------- | ------------------- | -------------------------------------------------------------------------------------------------------- |
+| **Linux**            | Supported (primary) | Developed and tested here                                                                                |
+| **macOS**            | Expected to work    | Same POSIX file APIs; not the main CI target                                                             |
+| **Windows (native)** | **Not supported**   | Uses POSIX I/O (`open` / `fsync` / `unistd.h`); will not build as a native Win32/MSVC app                |
+| **Windows + WSL**    | Supported           | Use [WSL](https://learn.microsoft.com/windows/wsl/) (Ubuntu recommended), then build and run as on Linux |
+
+On Windows, clone and build **inside WSL** — do not expect `cmake` + MSVC on native Windows to work.
 
 ## Build
 
